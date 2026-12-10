@@ -1,20 +1,11 @@
-import crypto from "node:crypto";
-import { getStore } from "@netlify/blobs";
+import { allow } from "./lib/rate-limit.mjs";
 import { createPatient, verifyPatient, loginPatient, patientFromCookie, sessionCookie, clearSessionCookie, requestPasswordReset, resetPatientPassword } from "./lib/patient-auth.mjs";
 
 export const config = { path: "/api/patient" };
 const json=(body,status=200,headers={})=>new Response(JSON.stringify(body),{status,headers:{"Content-Type":"application/json","Cache-Control":"no-store",...headers}});
 const html=(body,status=200)=>new Response(body,{status,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store"}});
 const cookie=(req)=>req.headers.get("cookie")||"";
-async function limited(req,action) {
-  const ip=req.headers.get("x-nf-client-connection-ip")||req.headers.get("x-forwarded-for")?.split(",")[0]?.trim()||"unknown";
-  const key=crypto.createHash("sha256").update(action+":"+ip).digest("hex");
-  const store=getStore("patient-auth-rate-limits"),now=Date.now(),record=await store.get(key,{type:"json"});
-  if(record&&record.until>now&&record.count>=8) return false;
-  const next=record&&record.until>now?{count:record.count+1,until:record.until}:{count:1,until:now+15*60*1000};
-  await store.setJSON(key,next);return true;
-}
-export default async (req) => {
+export default async (req, context) => {
   const url=new URL(req.url),action=url.searchParams.get("action")||"";
   if(req.method==="GET"&&action==="verify"){
     const ok=await verifyPatient(url.searchParams.get("token"));
@@ -28,7 +19,7 @@ export default async (req) => {
   let body;try{body=await req.json()}catch{return json({error:"Invalid request."},400)}
   if(!body||typeof body!=="object"||Array.isArray(body)) return json({error:"Invalid request."},400);
   const task=String(body.action||"");
-  if(["register","login","forgot","reset"].includes(task)&&!(await limited(req,task))) return json({error:"Too many attempts. Please wait 15 minutes and try again."},429);
+  if(["register","login","forgot","reset"].includes(task)&&!(await allow(req,"patient-"+task,{max:8}))) return json({error:"Too many attempts. Please wait 15 minutes and try again."},429);
   try {
     if(task==="register"){
       const result=await createPatient(body.email,body.name,body.password);
@@ -41,7 +32,9 @@ export default async (req) => {
     }
     if(task==="logout") return json({ok:true},200,{"Set-Cookie":clearSessionCookie()});
     if(task==="forgot"){
-      await requestPasswordReset(body.email);
+      // Respond at the same speed whether or not the account exists: send in the background.
+      const work=requestPasswordReset(body.email).catch(error=>console.error("Patient password-reset email failed:",error?.message||error));
+      if(typeof context?.waitUntil==="function") context.waitUntil(work); else await work;
       return json({ok:true,message:"If a verified account exists for that email, a password-reset link will be sent."});
     }
     if(task==="reset"){

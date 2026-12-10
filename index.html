@@ -413,6 +413,7 @@ footer .big{font-family:var(--serif);font-size:clamp(3rem,12vw,10rem);line-heigh
 <span>I agree to receive WhatsApp messages from H Evans Optometrist about this appointment, including confirmation or changes. I understand I can contact the practice to withdraw this consent.</span>
 </label>
 </div>
+<div class="hp" aria-hidden="true"><label for="bsite">Leave this empty</label><input id="bsite" tabindex="-1" autocomplete="off"></div>
 <div class="err" id="err" role="alert"></div>
 <button class="btn" id="submit" type="button">Request appointment</button>
 </div>
@@ -583,7 +584,7 @@ $("submit").onclick=function(){
   $("fallback").style.display=ok?"none":"block";
   $("formArea").style.display="none";$("done").style.display="block";
  }
- var payload=JSON.stringify({service:svc,date:nice,iso:dateEl.value,time:chosen,name:name,phone:phone,email:email,notes:$("notes").value.trim(),whatsappConsent:$("whatsappConsent").checked});
+ var payload=JSON.stringify({service:svc,date:nice,iso:dateEl.value,time:chosen,name:name,phone:phone,email:email,notes:$("notes").value.trim(),whatsappConsent:$("whatsappConsent").checked,website:$("bsite").value});
  function send(left){
   return fetch("/api/request",{method:"POST",headers:{"Content-Type":"application/json"},body:payload})
    .then(function(r){return r.ok?r.json():Promise.reject()})
