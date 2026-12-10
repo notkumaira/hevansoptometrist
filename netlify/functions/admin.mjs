@@ -3,6 +3,8 @@
 import { getStore } from "@netlify/blobs";
 import crypto from "node:crypto";
 import { authenticate, login, bootstrapDoctor, manageStaff, changeOwnPassword } from "./lib/staff-auth.mjs";
+import { allow } from "./lib/rate-limit.mjs";
+import { pushEndpointOk } from "./lib/push-endpoint.mjs";
 
 export const config = { path: "/api/admin" };
 
@@ -23,6 +25,7 @@ function message(a) {
 }
 // The confirmation link is handed out once, by the whatsapp_confirm action below. The list only carries the "declined" message link.
 const waLink = (a) => !a.whatsappConsent || a.status !== "declined" || !waNumber(a.phone) ? "" : `https://wa.me/${waNumber(a.phone)}?text=${encodeURIComponent(message(a))}`;
+const tooMany = () => j({ error: "Too many attempts. Please wait 15 minutes and try again." }, 429);
 const confirmLink = (a) => `https://wa.me/${waNumber(a.phone)}?text=${encodeURIComponent(message({ ...a, status: "confirmed" }))}`;
 
 
@@ -33,11 +36,14 @@ export default async (req) => {
   catch { return j({ error: "Invalid request." }, 400); }
   if (!b || typeof b !== "object" || Array.isArray(b)) return j({ error: "Invalid request." }, 400);
   if (b.action === "bootstrap") {
+    if (!(await allow(req, "staff-bootstrap", { max: 5 }))) return tooMany();
     try { return j({ user: await bootstrapDoctor(b) }); }
     catch (error) { return j({ error: error.message || "Could not set up the doctor account." }, 400); }
   }
 
   if (b.action === "login") {
+    const who = String(b.username || "").trim().toLowerCase().slice(0, 64);
+    if (!(await allow(req, "staff-login", { max: 10 })) || !(await allow(req, "staff-login-user", { max: 10, extra: who }))) return tooMany();
     try {
       const result = await login(b.username, b.password, b.remember === true);
       if (!result) {
@@ -60,7 +66,9 @@ export default async (req) => {
   if (b.action === "push_subscribe" || b.action === "push_unsubscribe") {
     const pushStore = getStore("staff-push-subscriptions");
     const endpoint = String(b.subscription?.endpoint || b.endpoint || "").trim();
-    if (!endpoint.startsWith("https://") || endpoint.length > 2048) {
+    // Unsubscribe only deletes our own record, so it also accepts endpoints stored before the allowlist existed.
+    const valid = b.action === "push_unsubscribe" ? endpoint.startsWith("https://") && endpoint.length <= 2048 : pushEndpointOk(endpoint);
+    if (!valid) {
       return j({ error: "Invalid push subscription." }, 400);
     }
     const key = crypto.createHash("sha256").update(actor.id + ":" + endpoint).digest("hex");
